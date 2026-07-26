@@ -1,0 +1,22 @@
+# Python virtual environment - never commit this
+.venv/
+
+# CDK output - auto-generated, never commit
+cdk/cdk.out/
+
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# CDK staging
+cdk.context.json
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
