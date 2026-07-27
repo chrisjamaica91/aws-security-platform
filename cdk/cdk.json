@@ -7,10 +7,10 @@
   "context": {
     "@aws-cdk/aws-lambda:recognizeLayerVersion": true,
     "@aws-cdk/core:stackRelativeExports": true,
-    "management_account_id": "REPLACE_WITH_YOUR_MANAGEMENT_ACCOUNT_ID",
-    "security_account_id": "REPLACE_WITH_YOUR_SECURITY_ACCOUNT_ID",
-    "dev_account_id": "REPLACE_WITH_YOUR_DEV_ACCOUNT_ID",
-    "prod_account_id": "REPLACE_WITH_YOUR_PROD_ACCOUNT_ID",
+    "management_account_id": "111111111111",
+    "security_account_id": "222222222222",
+    "dev_account_id": "333333333333",
+    "prod_account_id": "444444444444",
     "aws_region": "us-east-1",
     "org_root_id": "r-xxxx"
   }
