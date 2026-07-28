@@ -16,6 +16,7 @@ from stacks.config_stack import ConfigStack
 from stacks.security_hub_stack import SecurityHubStack
 from stacks.lambda_stack import LambdaStack
 from stacks.eventbridge_stack import EventBridgeStack
+from stacks.identity_center_stack import IdentityCenterStack
 
 app = cdk.App()
 
@@ -88,6 +89,17 @@ EventBridgeStack(
         region=app.node.try_get_context("aws_region"),
     ),
     description="EventBridge rules routing Security Hub findings to Lambda",
+)
+
+# Phase 4: IAM Identity Center permission sets
+IdentityCenterStack(
+    app,
+    "IdentityCenterStack",
+    env=cdk.Environment(
+        account=app.node.try_get_context("management_account_id"),
+        region=app.node.try_get_context("aws_region"),
+    ),
+    description="IAM Identity Center permission sets for role-based access",
 )
 
 app.synth()

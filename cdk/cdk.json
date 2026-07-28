@@ -12,6 +12,7 @@
     "dev_account_id": "333333333333",
     "prod_account_id": "444444444444",
     "aws_region": "us-east-1",
-    "org_root_id": "r-xxxx"
+    "org_root_id": "r-xxxx",
+    "identity_center_instance_arn": "arn:aws:sso:::instance/ssoins-0000000000000000"
   }
 }
