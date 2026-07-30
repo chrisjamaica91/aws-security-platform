@@ -1,0 +1,125 @@
+# Deploy to Dev Workflow
+# Runs automatically when code merges to main.
+# Deploys all CDK stacks to the dev/security account.
+# Uses OIDC (keyless authentication) — no stored AWS credentials.
+
+name: Deploy to Dev
+
+# TRIGGER: When a push happens directly to main
+# In practice this means: when a PR is merged
+on:
+  push:
+    branches: [main]
+
+# PERMISSIONS: Grant this workflow permission to request AWS credentials
+# via OIDC (explained below)
+permissions:
+  id-token: write   # Required for OIDC token request
+  contents: read    # Required to read the repository
+
+jobs:
+
+  deploy-dev:
+    name: Deploy CDK Stacks to Dev
+    runs-on: ubuntu-latest
+
+    # ENVIRONMENT: Scopes secrets to the 'dev' environment in GitHub
+    # Go to GitHub repo → Settings → Environments → dev → add secrets there
+    # This means the AWS credentials only apply when deploying to dev
+    environment: dev
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install AWS CDK
+        run: npm install -g aws-cdk
+
+      - name: Install Python dependencies
+        run: pip install -r cdk/requirements.txt
+
+      # OIDC AUTHENTICATION — The industry best practice
+      # Instead of storing long-lived AWS access keys as secrets,
+      # GitHub asks AWS for temporary credentials using an identity token.
+      # The token is valid for this workflow run only — expires when done.
+      #
+      # How it works:
+      # 1. GitHub generates a signed JWT token proving "this is GitHub Actions"
+      # 2. AWS IAM verifies the token against the GitHub OIDC provider
+      # 3. AWS issues temporary credentials (valid ~1 hour)
+      # 4. The workflow uses those credentials to deploy
+      #
+      # Why this is better than access keys:
+      # - No credentials stored anywhere that can be leaked
+      # - Credentials expire automatically
+      # - You can see exactly which GitHub repo/branch can assume which role
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          # This is an IAM role in your AWS account that GitHub is allowed to assume
+          # The role's trust policy allows github.com OIDC provider
+          role-to-assume: arn:aws:iam::222222222222:role/GitHubActionsDeployRole
+          aws-region: us-east-1
+
+      # Verify we have valid AWS credentials before attempting deploy
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      # CDK BOOTSTRAP: One-time setup per account/region
+      # Creates the S3 bucket and IAM roles CDK needs to deploy
+      # Safe to run every time — it's idempotent (no effect if already bootstrapped)
+      - name: CDK Bootstrap
+        run: |
+          cd cdk
+          cdk bootstrap aws://222222222222/us-east-1
+
+      # CDK DEPLOY: The actual deployment
+      # '--all' deploys every stack defined in app.py
+      # '--require-approval never' means don't ask for confirmation (CI/CD must be non-interactive)
+      # '--outputs-file' saves stack outputs (like ARNs) to a file for later steps
+      - name: CDK Deploy
+        run: |
+          cd cdk
+          cdk deploy --all \
+            --require-approval never \
+            --outputs-file cdk-outputs.json
+
+      # SMOKE TEST: Verify the deployment actually worked
+      # A smoke test is a quick sanity check — not a full test suite
+      # Just enough to confirm the critical path works
+      - name: Run smoke tests
+        run: |
+          echo "Checking Security Hub is enabled..."
+          aws securityhub describe-hub --region us-east-1
+
+          echo "Checking Lambda functions exist..."
+          aws lambda get-function \
+            --function-name security-hub-remediate-s3-public \
+            --region us-east-1
+
+          echo "Checking EventBridge rules exist..."
+          aws events describe-rule \
+            --name security-hub-s3-public-access \
+            --region us-east-1
+
+          echo "All smoke tests passed."
+
+      # Save the deployment outputs as an artifact
+      # Artifacts are files saved from a workflow run you can download later
+      - name: Upload CDK outputs
+        uses: actions/upload-artifact@v4
+        if: always()  # Upload even if deploy failed — useful for debugging
+        with:
+          name: cdk-outputs
+          path: cdk/cdk-outputs.json
+          retention-days: 30

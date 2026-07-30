@@ -657,7 +657,468 @@ jobs:
 
 ---
 
-## 🛡️ Security Best Practices Implemented
+### Phase 9 — Splunk Integration (Planned)
+
+**What you're building:** A log aggregation pipeline that ships AWS security events to Splunk for centralized SIEM (Security Information and Event Management) dashboards and advanced threat detection.
+
+**Why Splunk matters for this engagement:**
+State government agencies and enterprises often already have Splunk as their SIEM of record. Being able to connect AWS Security Hub, CloudTrail, VPC Flow Logs, and Config findings to Splunk is a highly valued skill — it bridges the gap between AWS-native tooling and enterprise security operations.
+
+**Architecture:**
+
+```
+CloudTrail Logs          →
+VPC Flow Logs            →  CloudWatch Logs  →  Kinesis Firehose  →  Splunk HTTP Event Collector
+Security Hub Findings    →
+Config Change Events     →
+Lambda Execution Logs    →
+```
+
+**What to build:**
+
+1. Kinesis Firehose delivery stream → Splunk HEC (HTTP Event Collector) endpoint
+2. CloudWatch Logs subscription filter → Kinesis Firehose
+3. EventBridge rule → Firehose for Security Hub findings
+4. Splunk AWS Add-on configuration for direct Security Hub ingestion
+5. CDK stack: `cdk/stacks/splunk_stack.py`
+
+**Key concepts:**
+
+- **Kinesis Firehose** — managed streaming pipeline that buffers, transforms, and delivers data to destinations like Splunk, S3, or Elasticsearch. No servers to manage.
+- **Splunk HEC** — HTTP Event Collector — an endpoint in Splunk that accepts JSON events over HTTPS. Your Firehose sends data here.
+- **Splunk AWS Add-on** — a Splunk app that maps AWS log formats to Splunk fields automatically, enabling pre-built dashboards.
+
+**Splunk dashboards to build:**
+
+- Security Hub findings by severity (last 30 days)
+- Auto-remediation actions timeline
+- CloudTrail: root account activity
+- VPC Flow Logs: denied traffic by source IP
+- IAM activity: key creation, policy changes
+
+**Files to create (Phase 9):**
+
+- `cdk/stacks/splunk_stack.py` — Kinesis Firehose + CloudWatch subscription
+- `scripts/test_splunk_connection.py` — validate HEC connectivity
+
+---
+
+### Phase 10 — Interview Scenarios & Troubleshooting Exercises
+
+**Purpose:** Practice senior/principal/consultant-level scenarios that mirror real on-the-job challenges. Each scenario includes the problem, what a junior engineer would do wrong, and what the correct senior approach looks like.
+
+---
+
+#### Scenario 1 — Security Hub Finding Not Triggering Lambda
+
+**The situation:** You deployed the EventBridge rule and Lambda for S3 public access remediation two weeks ago. A new S3 bucket was created publicly yesterday but the Lambda never fired. Security Hub shows the finding as ACTIVE.
+
+**What a junior engineer does:** Checks CloudWatch logs for the Lambda, sees nothing, assumes the Lambda is broken.
+
+**Senior approach:**
+
+1. Check EventBridge rule — is it enabled? Does it match the correct finding type?
+2. Check the finding's `RecordState` — is it `ACTIVE`? Is the `Workflow.Status` `NEW`? (Rules filter on both)
+3. Check the finding's `ProductFields.ControlId` — does it match `S3.2` exactly?
+4. Test manually: use `aws events put-events` to send a fake matching event and see if Lambda fires
+5. Check Lambda resource policy — does EventBridge have permission to invoke it?
+6. Check CloudTrail for EventBridge invocation events
+
+**Key command:**
+
+```bash
+aws events put-events --entries '[{
+  "Source": "aws.securityhub",
+  "DetailType": "Security Hub Findings - Imported",
+  "Detail": "{\"findings\":[{\"ProductFields\":{\"ControlId\":\"S3.2\"},\"Workflow\":{\"Status\":\"NEW\"},\"RecordState\":\"ACTIVE\",\"Resources\":[{\"Id\":\"arn:aws:s3:::test-bucket\"}],\"Id\":\"test-id\",\"ProductArn\":\"arn:aws:securityhub:us-east-1::product/aws/securityhub\"}]}"
+}]'
+```
+
+---
+
+#### Scenario 2 — CDK Stack Drift After Manual Console Change
+
+**The situation:** A developer panicked during an incident and manually opened port 443 on a security group in the AWS console. Now `cdk diff` shows drift. Your CDK stack wants to revert it. The developer says they need the rule to stay.
+
+**What a junior engineer does:** Runs `cdk deploy` which removes the manual rule. Incident resumes.
+
+**Senior approach:**
+
+1. Run `aws cloudformation detect-stack-drift --stack-name LambdaStack` to document all drifted resources
+2. Download the drift report and share with the team
+3. Decide: should the rule be permanent → update CDK to include it → `cdk deploy`
+4. Or should it be temporary → document the exception → fix incident → `cdk deploy` after
+5. Never deploy infrastructure changes during an active incident — create a runbook step for this
+6. Add the rule to CDK with a comment explaining when and why it was added
+
+**Key commands:**
+
+```bash
+aws cloudformation detect-stack-drift --stack-name YourStackName
+aws cloudformation describe-stack-resource-drifts --stack-name YourStackName
+```
+
+---
+
+#### Scenario 3 — Cross-Account Role Assumption Failing
+
+**The situation:** Your security account Lambda is trying to assume a role in the prod account to read Security Hub findings but getting `AccessDenied`. It worked last week.
+
+**What a junior engineer does:** Gives the Lambda `AdministratorAccess` to make the error go away.
+
+**Senior approach:**
+
+1. Check the trust policy on the prod account role — does it still trust the security account?
+2. Check if an SCP was recently added that blocks `sts:AssumeRole` calls
+3. Check if the Lambda execution role ARN changed (this happens when stacks are redeployed)
+4. Verify with: `aws sts assume-role --role-arn arn:aws:iam::PROD_ACCOUNT:role/CrossAccountRole --role-session-name test` from the correct account
+5. Check CloudTrail for the exact `AccessDenied` event — it will show which policy denied the call (IAM, SCP, or resource policy)
+
+---
+
+#### Scenario 4 — Security Hub Showing Thousands of False Positives
+
+**The situation:** You enabled CIS Foundations Benchmark and now Security Hub shows 3,400 findings. Leadership is panicking. The security team is overwhelmed. Most are from S3 buckets used for log storage that intentionally don't have encryption.
+
+**What a junior engineer does:** Disables the CIS standard entirely.
+
+**Senior approach:**
+
+1. Group findings by control — find the top 3 controls generating the most noise
+2. For each high-volume control: assess if it's a genuine risk or an accepted exception
+3. For accepted exceptions: create suppression rules with documented business justification
+4. Script bulk suppression for findings matching specific resource patterns:
+
+```python
+# scripts/suppress_findings.py
+securityhub.batch_update_findings(
+    FindingIdentifiers=[...],
+    Workflow={"Status": "SUPPRESSED"},
+    Note={
+        "Text": "Log storage buckets exempt per InfoSec policy ISP-2026-047",
+        "UpdatedBy": "platform-team"
+    }
+)
+```
+
+5. Create a Suppression Policy document: what's suppressed, why, who approved, review date
+6. Report to leadership: X findings are genuine (prioritized), Y are suppressed with documented justification
+
+---
+
+#### Scenario 5 — Lambda Remediation Causing Outage
+
+**The situation:** The `remediate_sg_ssh` Lambda ran at 2am and removed an SSH rule from a security group. An application server that uses SSH for internal health checks is now unreachable. The on-call engineer pages you.
+
+**What a junior engineer does:** Immediately re-adds the port 22 rule with `0.0.0.0/0`.
+
+**Senior approach:**
+
+1. Immediate: restore specific connectivity — add port 22 from the internal CIDR (`10.0.0.0/8`), NOT `0.0.0.0/0`
+2. Investigate: why did the health check use public SSH instead of a private CIDR?
+3. Fix root cause: update the application to use a private CIDR for health checks OR use SSM Session Manager instead of SSH entirely
+4. Update the Lambda: add logic to check if the security group is attached to an instance with a known tag (e.g., `ssh-health-check: true`) before revoking
+5. Add a Dead Letter Queue (DLQ) to the Lambda so failed remediations don't silently disappear
+6. Document in a post-mortem: what happened, immediate fix, permanent fix, timeline
+
+**Lesson:** Auto-remediation must be surgical. Removing `0.0.0.0/0:22` is correct but the remediation needs awareness of legitimate use cases.
+
+---
+
+#### Scenario 6 — `cdk deploy` Failing Mid-Stack on Production
+
+**The situation:** You're deploying an update to `SecurityHubStack` in production. It fails halfway through with a CloudFormation error: `Resource handler returned message: "The standard is already enabled"`.
+
+**What a junior engineer does:** Runs `cdk destroy` then `cdk deploy`.
+
+**Senior approach — NEVER run `cdk destroy` on production:**
+
+1. Check the CloudFormation stack events in the console — identify the exact resource that failed
+2. The error means Security Hub standard was already enabled outside of CDK (manual configuration)
+3. Import the existing resource into CDK state: `cdk import SecurityHubStack`
+4. Or add `import_existing_resources=True` and handle with a CDK custom resource
+5. If the stack is in `UPDATE_ROLLBACK_FAILED` state: use CloudFormation console to skip the failed resource and continue rollback
+6. After rollback completes: fix the CDK code to handle pre-existing resources, then redeploy
+
+**Key CloudFormation states to know:**
+
+- `UPDATE_ROLLBACK_FAILED` — stack tried to roll back but failed. Use "Continue Update Rollback" with skip options.
+- `UPDATE_IN_PROGRESS` — never interrupt this. Wait.
+- `ROLLBACK_COMPLETE` — stack rolled back. Safe to redeploy after fixing the issue.
+
+---
+
+#### Scenario 7 — Compliance Audit: Prove CloudTrail Is Tamper-Proof
+
+**The situation:** An auditor asks you to prove that CloudTrail cannot be disabled by any engineer in the organization, and to provide evidence.
+
+**Senior approach:**
+
+1. Show the SCP policy document: `DenyCloudTrailDisable` attached to the root OU
+2. Demonstrate by attempting `aws cloudtrail stop-logging --name my-trail` from a member account — it will return `AccessDenied`
+3. Show CloudTrail log validation is enabled: `aws cloudtrail get-trail --name my-trail | grep LogFileValidationEnabled`
+4. Show the S3 bucket policy blocks deletion of log files
+5. Export the SCP compliance evidence from Organizations console
+6. Show that even the account admin role cannot override an SCP — include a test
+
+**This is exactly the kind of question the GDAC security team will ask during onboarding.**
+
+---
+
+#### Runbooks — What They Are and How to Write Them
+
+**Plain English:** A runbook is a step-by-step document that tells an engineer exactly what to do in a specific situation. Think of it like a recipe — if something goes wrong at 2am and a tired on-call engineer is paged, the runbook tells them exactly what steps to take without having to think creatively under pressure.
+
+**Why they matter at the senior level:**
+Junior engineers execute runbooks. Senior engineers and consultants _write_ them. When you join a team and create runbooks for the infrastructure you build, you demonstrate that you think about operations, not just deployment. The GDAC team will expect runbooks for every automated system you build.
+
+**Runbook template — use this exact structure:**
+
+```markdown
+# Runbook: [Name of the procedure]
+
+## Overview
+
+One paragraph explaining what this runbook is for and when to use it.
+
+## Severity Level
+
+- P1 (Critical): System down, data loss possible — page on-call immediately
+- P2 (High): Major feature broken — fix within 2 hours
+- P3 (Medium): Degraded performance — fix within 24 hours
+- P4 (Low): Minor issue — fix at next sprint
+
+## Prerequisites
+
+- AWS CLI configured with [role name] access
+- Access to [account name] AWS account
+- [Any tools that need to be installed]
+
+## Symptoms
+
+What does this problem look like? What alerts fired?
+
+- CloudWatch alarm: [alarm name]
+- Security Hub finding: [finding type]
+- User report: [what the user sees]
+
+## Steps
+
+### Step 1 — Verify the problem
+
+[exact commands to run]
+Expected output: [what you should see]
+
+### Step 2 — Diagnose root cause
+
+[exact commands to run]
+
+### Step 3 — Remediate
+
+[exact commands to run]
+Caution: [any warnings — e.g., "this will cause brief downtime"]
+
+### Step 4 — Verify fix
+
+[exact commands to run]
+Expected output: [what success looks like]
+
+### Step 5 — Communicate
+
+- Update the incident ticket with what you found and what you did
+- Notify [team/stakeholder] that the issue is resolved
+- If P1 or P2: initiate a post-mortem
+
+## Rollback
+
+If the fix makes things worse:
+[exact commands to revert]
+
+## Escalation
+
+If you cannot resolve in [time limit]:
+
+- Contact: [name / Slack handle / phone]
+- Escalate to: [next level]
+```
+
+**Practice Runbook for this project — write this one yourself:**
+
+```markdown
+# Runbook: Security Hub Lambda Remediation Not Firing
+
+## Overview
+
+This runbook covers troubleshooting when a Security Hub finding
+does not trigger its associated Lambda auto-remediation function.
+
+## Severity Level
+
+P3 — findings are still visible in Security Hub, no data loss,
+but auto-remediation is not working. Manual intervention required.
+
+## Symptoms
+
+- Security Hub finding shows ACTIVE status after 15+ minutes
+- No corresponding CloudWatch log entries for the Lambda
+- EventBridge rule invocation metrics show 0
+
+## Steps
+
+### Step 1 — Check EventBridge rule is enabled
+
+aws events describe-rule --name security-hub-[finding-type]
+Expected: "State": "ENABLED"
+
+### Step 2 — Test EventBridge manually
+
+[paste the put-events command from Scenario 1]
+
+### Step 3 — Check Lambda permissions
+
+aws lambda get-policy --function-name security-hub-remediate-[name]
+Expected: EventBridge principal listed as allowed invoker
+
+[continue with your own steps...]
+```
+
+---
+
+#### Post-Mortems — What They Are and How to Run Them
+
+**Plain English:** A post-mortem is a structured meeting and document that a team creates after something goes wrong. The goal is NOT to blame anyone — it's to understand what happened, why it happened, and how to prevent it from happening again. The word "blameless" is key — the best engineering cultures treat incidents as system failures, not human failures.
+
+**Why they matter at the senior level:**
+Any engineer can fix a bug. Senior engineers and consultants fix the system that allowed the bug to exist. Post-mortems are how that happens. When you lead a post-mortem, you demonstrate organizational leadership, not just technical skill.
+
+**Post-mortem template:**
+
+```markdown
+# Post-Mortem: [Brief title of what went wrong]
+
+**Date:** [date of incident]
+**Severity:** P[1-4]
+**Duration:** [how long was the impact]
+**Author(s):** [who wrote this]
+**Status:** [Draft / In Review / Final]
+
+---
+
+## Summary
+
+2-3 sentences: What happened? What was the user impact?
+What was the business impact?
+
+Example: "On July 27, 2026, the auto-remediation Lambda for SSH
+security groups fired at 02:15 UTC and removed an SSH rule used
+for internal health checks, causing the application server in
+prod to become unreachable for 47 minutes. No data was lost."
+
+---
+
+## Timeline
+
+All times in UTC.
+
+| Time  | Event                                             |
+| ----- | ------------------------------------------------- |
+| 02:15 | Lambda fired, removed port 22 rule from sg-abc123 |
+| 02:18 | Application health checks started failing         |
+| 02:23 | CloudWatch alarm fired: TargetResponseTime > 10s  |
+| 02:31 | On-call engineer paged                            |
+| 02:45 | Root cause identified                             |
+| 03:02 | Port 22 rule restored (internal CIDR only)        |
+| 03:02 | Application health checks resumed                 |
+
+---
+
+## Root Cause
+
+What was the technical root cause?
+
+"The remediate_sg_ssh Lambda correctly identified that sg-abc123
+had port 22 open to 0.0.0.0/0 and revoked the rule. However,
+the security group was also used for internal SSH health checks
+from 10.0.0.0/8. The Lambda had no awareness of this legitimate
+use case and removed the entire rule rather than just the
+offending CIDR."
+
+---
+
+## Contributing Factors
+
+What made this worse or allowed it to happen?
+
+- The security group was used for both external access and internal health checks
+- No tagging convention existed to mark SGs with legitimate SSH needs
+- Lambda had no dry-run mode to preview changes before executing
+- No alerting existed for Lambda-initiated security group changes
+
+---
+
+## Impact
+
+- Duration: 47 minutes
+- Users affected: Internal health check system (no external users impacted)
+- Financial impact: $0 direct, team time: ~3 hours
+- SLA impact: None (internal system only)
+
+---
+
+## What Went Well
+
+- CloudWatch alarm fired within 3 minutes of the issue
+- On-call runbook guided the engineer to the correct fix
+- Restoration was completed within 17 minutes of identification
+
+---
+
+## Action Items
+
+| Action                                          | Owner         | Due Date     | Priority |
+| ----------------------------------------------- | ------------- | ------------ | -------- |
+| Add `ssh-exempt: true` tag support to Lambda    | Platform team | Aug 3, 2026  | P1       |
+| Create dry-run mode for all remediation Lambdas | Platform team | Aug 10, 2026 | P2       |
+| Add tagging standard for security groups        | DevOps lead   | Aug 3, 2026  | P1       |
+| Update runbook with this scenario               | Platform team | Jul 30, 2026 | P2       |
+
+---
+
+## Lessons Learned
+
+What would you do differently?
+
+- Auto-remediation must check for exemption tags before acting
+- Every Lambda that modifies infrastructure needs a dry-run flag
+- Security groups with multiple purposes should be split into single-purpose SGs
+
+---
+
+## Prevention
+
+What specific changes prevent this class of incident?
+
+- Lambda checks for `remediation-exempt: true` tag → skips if present
+- Terraform/CDK enforces single-purpose SG naming conventions
+- CDK adds `Purpose` tag to all security groups at creation
+```
+
+---
+
+#### Practice Exercise — Write Your Own Post-Mortem
+
+Use Scenario 5 (Lambda remediation causing outage) and write a complete post-mortem using the template above. Include:
+
+- A realistic 8-event timeline
+- Root cause in 2 sentences
+- 3 contributing factors
+- 4 action items with owners and due dates
+
+When you can write a complete post-mortem confidently, you are operating at senior level. This is the document a Principal Consultant would hand to the client at the end of an incident.
+
+---
+
+_Project status: In progress | Target completion: 4 weeks_
 
 This project follows enterprise security standards:
 
