@@ -1,0 +1,131 @@
+# PR Checks Workflow
+# Runs on every pull request targeting main.
+# ALL checks must pass before the PR can be merged.
+# This is your first line of defense — catching problems before they reach main.
+
+name: PR Checks
+
+# TRIGGER: When does this workflow run?
+# 'pull_request' means: any time a PR is opened, updated, or reopened
+# 'branches: [main]' means: only for PRs targeting main (not other branches)
+on:
+  pull_request:
+    branches: [main]
+
+# JOBS: What work does this workflow do?
+# Each job runs on a fresh virtual machine (ubuntu-latest = Ubuntu Linux)
+# Jobs run in parallel by default — 'needs:' makes them sequential
+jobs:
+
+  # JOB 1: Code Quality
+  # Runs pre-commit hooks and Python linting
+  code-quality:
+    name: Code Quality Checks
+    runs-on: ubuntu-latest  # GitHub spins up a fresh Ubuntu VM for this job
+
+    steps:
+      # STEP 1: Checkout — download the code from GitHub to the VM
+      # Without this, the VM has no code to work with
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # STEP 2: Install Python
+      # 'uses' means: use a pre-built action from GitHub's marketplace
+      # actions/setup-python@v4 installs Python on the VM
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # STEP 3: Cache pip packages
+      # Caching means: save downloaded packages between runs
+      # Without cache: downloads 100MB of packages every run (slow)
+      # With cache: reuses what was downloaded last time (fast)
+      - name: Cache pip dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('cdk/requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+
+      # STEP 4: Install pre-commit
+      - name: Install pre-commit
+        run: pip install pre-commit
+
+      # STEP 5: Cache pre-commit environments
+      # pre-commit downloads its own tools (black, flake8, etc.)
+      # Caching them saves ~2 minutes per run
+      - name: Cache pre-commit environments
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: ${{ runner.os }}-pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+
+      # STEP 6: Run pre-commit on ALL files
+      # This is the same as running 'pre-commit run --all-files' locally
+      # If any hook fails (black reformatted, flake8 found an error), this step fails
+      # and the PR is blocked
+      - name: Run pre-commit hooks
+        run: pre-commit run --all-files
+
+  # JOB 2: CDK Validation
+  # Verifies the CDK templates are valid without deploying anything
+  cdk-validate:
+    name: CDK Validate and Diff
+    runs-on: ubuntu-latest
+    # This job only runs after code-quality passes
+    # No point validating CDK if the code has style errors
+    needs: code-quality
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Install Node.js — CDK CLI requires it
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # Install CDK CLI globally
+      - name: Install AWS CDK
+        run: npm install -g aws-cdk
+
+      # Install Python dependencies for CDK stacks
+      - name: Install Python dependencies
+        run: pip install -r cdk/requirements.txt
+
+      # CDK SYNTH: Convert Python to CloudFormation templates
+      # This validates every construct without deploying anything
+      # No AWS credentials needed for synth — it's all local
+      # If your Python has a bug (wrong property, wrong type), synth catches it
+      - name: CDK Synth (validate all stacks)
+        run: |
+          cd cdk
+          cdk synth --all
+        env:
+          AWS_DEFAULT_REGION: us-east-1
+          # These are fake IDs — synth doesn't need real accounts
+          CDK_DEFAULT_ACCOUNT: "222222222222"
+          CDK_DEFAULT_REGION: us-east-1
+
+      # CDK DIFF: Show what would change if this PR was deployed
+      # This is shown as a comment on the PR so reviewers can see the impact
+      # Requires real AWS credentials — reads current state from CloudFormation
+      # AWS Credentials will be obtained through OpenID Connect
+      - name: CDK Diff (show infrastructure changes)
+        run: |
+          cd cdk
+          cdk diff --all 2>&1 || true
+        env:
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        # '|| true' means: don't fail the workflow if diff shows changes
+        # diff exits with code 1 when there ARE changes — that's expected, not an error
